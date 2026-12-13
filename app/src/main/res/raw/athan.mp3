@@ -1,0 +1,280 @@
+package com.prayerlock.app;
+
+import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.app.TimePickerDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.CountDownTimer;
+import android.provider.Settings;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+public class MainActivity extends Activity {
+
+    private SharedPreferences prefs;
+    private TextView timerText;
+    private TextView quranView;
+    private Button startLockBtn;
+    private CountDownTimer activeTimer;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("PrayerPrefs", Context.MODE_PRIVATE);
+
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setBackgroundColor(Color.parseColor("#121212"));
+
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(40, 40, 40, 40);
+        scrollView.addView(layout);
+
+        TextView titleText = new TextView(this);
+        titleText.setText("تطبيق صلاتي - قفل التطبيقات والمصحف");
+        titleText.setTextSize(20f);
+        titleText.setTextColor(Color.WHITE);
+        titleText.setPadding(0, 0, 0, 20);
+        layout.addView(titleText);
+
+        Button overlayBtn = new Button(this);
+        overlayBtn.setText("1. تفعيل صلاحية الظهور فوق التطبيقات");
+        overlayBtn.setOnClickListener(v -> {
+            if (!Settings.canDrawOverlays(this)) {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } else {
+                Toast.makeText(this, "الصلاحية مفعلة بالفعل!", Toast.LENGTH_SHORT).show();
+            }
+        });
+        layout.addView(overlayBtn);
+
+        Button accessBtn = new Button(this);
+        accessBtn.setText("2. تفعيل خدمة قفل التطبيقات (Accessibility)");
+        accessBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            startActivity(intent);
+            Toast.makeText(this, "اختر PrayerLock وقم بتفعيله", Toast.LENGTH_LONG).show();
+        });
+        layout.addView(accessBtn);
+
+        Button selectAppsBtn = new Button(this);
+        selectAppsBtn.setText("3. اختيار التطبيقات المراد قفلها");
+        selectAppsBtn.setOnClickListener(v -> showAppSelectionDialog());
+        layout.addView(selectAppsBtn);
+
+        TextView prayersLabel = new TextView(this);
+        prayersLabel.setText("\n4. ضبط أوقات الصلوات الخمس (جدولة الأذان والقفل):");
+        prayersLabel.setTextSize(16f);
+        prayersLabel.setTextColor(Color.LTGRAY);
+        layout.addView(prayersLabel);
+
+        String[] prayers = {"الفجر", "الظهر", "العصر", "المغرب", "العشاء"};
+        for (int i = 0; i < prayers.length; i++) {
+            final int prayerIndex = i;
+            final String prayerName = prayers[i];
+            Button prayerBtn = new Button(this);
+            String savedTime = prefs.getString(prayerName, "غير محدد");
+            prayerBtn.setText("صلاة " + prayerName + " : " + savedTime);
+            prayerBtn.setOnClickListener(v -> showTimePicker(prayerName, prayerIndex, prayerBtn));
+            layout.addView(prayerBtn);
+        }
+
+        TextView durationLabel = new TextView(this);
+        durationLabel.setText("\n5. مدة قفل التطبيقات:");
+        durationLabel.setTextSize(16f);
+        durationLabel.setTextColor(Color.LTGRAY);
+        layout.addView(durationLabel);
+
+        int savedDuration = prefs.getInt("lock_duration", 15);
+        RadioGroup radioGroup = new RadioGroup(this);
+        radioGroup.setOrientation(RadioGroup.HORIZONTAL);
+        int[] options = {10, 15, 20};
+        for (int mins : options) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(mins + " دقيقة   ");
+            rb.setTextColor(Color.WHITE);
+            rb.setId(mins);
+            if (mins == savedDuration) rb.setChecked(true);
+            radioGroup.addView(rb);
+        }
+        radioGroup.setOnCheckedChangeListener((group, checkedId) ->
+                prefs.edit().putInt("lock_duration", checkedId).apply());
+        layout.addView(radioGroup);
+
+        timerText = new TextView(this);
+        timerText.setTextSize(18f);
+        timerText.setTextColor(Color.parseColor("#4CAF50"));
+        timerText.setPadding(0, 30, 0, 20);
+
+        quranView = new TextView(this);
+        quranView.setTextSize(19f);
+        quranView.setTextColor(Color.WHITE);
+        quranView.setPadding(20, 20, 20, 20);
+
+        startLockBtn = new Button(this);
+        startLockBtn.setText("بدء وضع الصلاة الآن (قفل + المصحف)");
+        startLockBtn.setOnClickListener(v -> {
+            int mins = prefs.getInt("lock_duration", 15);
+            long endTime = System.currentTimeMillis() + (mins * 60 * 1000L);
+            prefs.edit().putLong("lock_end_time", endTime).apply();
+            checkAndStartLockUI();
+        });
+
+        layout.addView(startLockBtn);
+        layout.addView(timerText);
+        layout.addView(quranView);
+
+        setContentView(scrollView);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        checkAndStartLockUI();
+    }
+
+    private void showAppSelectionDialog() {
+        PackageManager pm = getPackageManager();
+        List<ApplicationInfo> packages = pm.getInstalledApplications(PackageManager.GET_META_DATA);
+        List<String> appNames = new ArrayList<>();
+        List<String> packageNames = new ArrayList<>();
+
+        for (ApplicationInfo appInfo : packages) {
+            if (pm.getLaunchIntentForPackage(appInfo.packageName) != null
+                    && !appInfo.packageName.equals(getPackageName())) {
+                appNames.add(pm.getApplicationLabel(appInfo).toString());
+                packageNames.add(appInfo.packageName);
+            }
+        }
+
+        Set<String> savedLockedApps = new HashSet<>(prefs.getStringSet("locked_apps", new HashSet<>()));
+        String[] namesArray = appNames.toArray(new String[0]);
+        boolean[] checkedItems = new boolean[packageNames.size()];
+
+        for (int i = 0; i < packageNames.size(); i++) {
+            checkedItems[i] = savedLockedApps.contains(packageNames.get(i));
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("اختر التطبيقات المراد قفلها وقت الصلاة")
+                .setMultiChoiceItems(namesArray, checkedItems, (dialog, which, isChecked) -> {
+                    if (isChecked) {
+                        savedLockedApps.add(packageNames.get(which));
+                    } else {
+                        savedLockedApps.remove(packageNames.get(which));
+                    }
+                })
+                .setPositiveButton("حفظ الاختيارات", (dialog, which) -> {
+                    prefs.edit().putStringSet("locked_apps", savedLockedApps).apply();
+                    Toast.makeText(this, "تم حفظ " + savedLockedApps.size() + " تطبيقات للقفل", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("إلغاء", null)
+                .show();
+    }
+
+    private void showTimePicker(String prayerName, int requestCode, Button btn) {
+        Calendar cal = Calendar.getInstance();
+        new TimePickerDialog(this, (view, hour, minute) -> {
+            String formattedTime = String.format(Locale.US, "%02d:%02d", hour, minute);
+            prefs.edit().putString(prayerName, formattedTime).apply();
+            btn.setText("صلاة " + prayerName + " : " + formattedTime);
+            schedulePrayerAlarm(hour, minute, requestCode);
+            Toast.makeText(this, "تم ضبط منبه وقفل صلاة " + prayerName, Toast.LENGTH_SHORT).show();
+        }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), true).show();
+    }
+
+    private void schedulePrayerAlarm(int hour, int minute, int requestCode) {
+        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        Intent intent = new Intent(this, PrayerAlarmReceiver.class);
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                this, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Calendar calendar = Calendar.getInstance();
+        calendar.set(Calendar.HOUR_OF_DAY, hour);
+        calendar.set(Calendar.MINUTE, minute);
+        calendar.set(Calendar.SECOND, 0);
+
+        if (calendar.getTimeInMillis() <= System.currentTimeMillis()) {
+            calendar.add(Calendar.DAY_OF_YEAR, 1);
+        }
+
+        if (alarmManager != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, calendar.getTimeInMillis(), pendingIntent);
+            } else {
+                alarmManager.setExact(AlarmManager.RTC_WAKEUP, calendar.getTimeInMillis(), pendingIntent);
+            }
+        }
+    }
+
+    private void checkAndStartLockUI() {
+        long lockEndTime = prefs.getLong("lock_end_time", 0);
+        long remaining = lockEndTime - System.currentTimeMillis();
+
+        if (remaining > 0) {
+            startLockBtn.setEnabled(false);
+            quranView.setText("بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ\n\n" +"الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ (2) الرَّحْمَٰنِ الرَّحِيمِ (3) مَالِكِ يَوْمِ الدِّينِ (4) " +
+"إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ (5) اهْدِنَا الصِّرَاطَ الْمُسْتَقِيمَ (6) " +
+"صِرَاطَ الَّذِينَ أَنْعَمْتَ عَلَيْهِمْ غَيْرِ الْمَغْضُوبِ عَلَيْهِمْ وَلَا الضَّالِّينَ (7)\n\n" +
+"ــــــــــــــــــــــــــــــ\n\n" +
+"بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ\n\n" +
+"قَدْ أَفْلَحَ الْمُؤْمِنُونَ (1) الَّذِينَ هُمْ فِي صَلَاتِهِمْ خَاشِعُونَ (2) " +
+"وَالَّذِينَ هُمْ عَنِ اللَّغْوِ مُعْرِضُونَ (3) وَالَّذِينَ هُمْ لِلزَّكَاةِ فَاعِلُونَ (4) " +
+"وَالَّذِينَ هُمْ لِفُرُوجِهِمْ حَافِظُونَ (5)\n\n" +
+"ــــــــــــــــــــــــــــــ\n\n" +
+"بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ\n\n" +
+"قُلْ هُوَ اللَّهُ أَحَدٌ (1) اللَّهُ الصَّمَدُ (2) لَمْ يَلِدْ وَلَمْ يُولَدْ (3) وَلَمْ يَكُن لَّهُ كُفُوًا أَحَدٌ (4)");
+
+if (activeTimer != null) activeTimer.cancel();
+activeTimer = new CountDownTimer(remaining, 1000) {
+@Override
+public void onTick(long millisUntilFinished) {
+long mins = (millisUntilFinished / 1000) / 60;
+long secs = (millisUntilFinished / 1000) % 60;
+timerText.setText(String.format(Locale.US, "التطبيقات مقفلة الآن - المتبقي: %02d:%02d", mins, secs));
+}
+
+@Override
+public void onFinish() {
+startLockBtn.setEnabled(true);
+timerText.setText("تقبل الله طاعتكم! تم فك القفل.");
+quranView.setText("");
+}
+}.start();
+}
+}
+
+@Override
+public void onBackPressed() {
+long lockEndTime = prefs.getLong("lock_end_time", 0);
+if (System.currentTimeMillis() < lockEndTime) {
+Toast.makeText(this, "لا يمكنك الخروج حتى ينتهي وقت الصلاة!", Toast.LENGTH_SHORT).show();
+} else {
+super.onBackPressed();
+}
+}
+}
+
